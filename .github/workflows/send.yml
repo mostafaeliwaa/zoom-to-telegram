@@ -4,8 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       group:
-        description: "Telegram group name (or part of it). Write 'list' to print your groups."
+        description: "Telegram group name (or part of it). 'list' prints your groups, 'recordings' the recent Zoom recordings."
         required: true
+      topic:
+        description: "Words that must be in the Zoom meeting title (the Zoom account is shared)"
+        required: false
+        default: ""
       meeting:
         description: "Zoom meeting ID, or 'latest' for the newest recording"
         required: true
@@ -38,9 +42,12 @@ jobs:
           GROUP: ${{ inputs.group }}
           MEETING: ${{ inputs.meeting }}
           ENDED_WITHIN: ${{ inputs.ended_within_hours }}
+          TOPIC: ${{ inputs.topic }}
         run: |
           if [ "$GROUP" = "list" ]; then
             python send.py --list-groups
+          elif [ "$GROUP" = "recordings" ]; then
+            python send.py --list-recordings
           else
-            python send.py --group "$GROUP" --meeting "$MEETING" --ended-within-hours "$ENDED_WITHIN"
+            python send.py --group "$GROUP" --meeting "$MEETING" --ended-within-hours "$ENDED_WITHIN" --topic "$TOPIC"
           fi

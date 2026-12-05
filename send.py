@@ -100,15 +100,27 @@ def recording_end(rec: dict) -> datetime:
     return parse_time(rec["start_time"]) + timedelta(minutes=rec.get("duration") or 0)
 
 
-def choose(recs: list[dict], ended_after: datetime, sent: set[str]):
-    """Newest recording that ended after `ended_after` and was not sent before.
+class Ambiguous(Exception):
+    pass
+
+
+def choose(recs: list[dict], ended_after: datetime, sent: set[str], topic: str = ""):
+    """The one recording that ended after `ended_after`, was not sent before, and whose
+    Zoom title contains `topic`. Several such recordings raise Ambiguous: the Zoom
+    account is shared, so it never guesses.
 
     Returns (rec, parts, status): parts is empty while the recording is still processing.
     """
     fresh = [r for r in recs if recording_end(r) >= ended_after and r.get("uuid") not in sent]
+    if topic:
+        words = norm_title(topic).split()
+        fresh = [r for r in fresh if all(w in norm_title(r.get("topic") or "") for w in words)]
     if not fresh:
-        return None, [], "Zoom has no new recording yet"
-    rec = max(fresh, key=lambda r: parse_time(r["start_time"]))
+        return None, [], "Zoom has no new recording yet" + (f" with '{topic}' in its title" if topic else "")
+    if len(fresh) > 1:
+        raise Ambiguous("More than one new recording fits, write part of the Zoom title: "
+                        + "; ".join(f"'{r.get('topic')}'" for r in fresh))
+    rec = fresh[0]
     parts = pick_mp4s(rec)
     if not is_ready(parts):
         return rec, [], "still processing"
@@ -134,13 +146,32 @@ def is_ready(parts: list[dict]) -> bool:
     )
 
 
+def list_recordings(days: int = 3) -> None:
+    token = zoom_token()
+    today = datetime.now(timezone.utc).date()
+    r = requests.get(
+        f"{ZOOM_API}/users/{urllib.parse.quote(os.environ.get('ZOOM_USER') or 'me')}/recordings",
+        headers={"Authorization": f"Bearer {token}"},
+        params={"from": str(today - timedelta(days=days)), "to": str(today + timedelta(days=1)), "page_size": 100},
+        timeout=30,
+    )
+    r.raise_for_status()
+    for m in sorted(r.json().get("meetings") or [], key=lambda m: m["start_time"]):
+        parts = pick_mp4s(m)
+        state = "ready" if is_ready(parts) else "processing"
+        cairo = parse_time(m["start_time"]) + timedelta(hours=2)
+        print(f"{cairo:%a %d %b %H:%M} Cairo | ended {recording_end(m) + timedelta(hours=2):%H:%M} | "
+              f"'{m.get('topic')}' | id={m.get('id')} | {state} | "
+              f"{sum(p.get('file_size') or 0 for p in parts) / 1e6:.0f} MB")
+
+
 def wait_for_recording(meeting: str, ended_within_hours: float, sent: set[str],
-                       max_wait_min: float, poll_sec: int):
+                       max_wait_min: float, poll_sec: int, topic: str = ""):
     deadline = time.monotonic() + max_wait_min * 60
     ended_after = datetime.now(timezone.utc) - timedelta(hours=ended_within_hours)
     while True:
         token = zoom_token()  # tokens last an hour; take a fresh one each round
-        rec, parts, status = choose(fetch_recordings(token, meeting), ended_after, sent)
+        rec, parts, status = choose(fetch_recordings(token, meeting), ended_after, sent, topic)
         if parts:
             log(f"Ready: '{rec.get('topic')}' started {parse_time(rec['start_time']):%Y-%m-%d %H:%M} UTC, "
                 f"{len(parts)} MP4 part(s)")
@@ -172,22 +203,33 @@ def download(part: dict, token: str, dest: str) -> None:
 # ------------------------------------------------------------ Telegram ----
 
 def norm_title(s: str) -> str:
+    """Lowercase, one spelling per Arabic letter (أ/ا, ة/ه, ى/ي, ث/ت so التلات matches الثلاثاء),
+    Western digits, and single spaces."""
     s = s.strip().lower()
     s = re.sub("[إأآ]", "ا", s)
-    s = s.replace("ة", "ه").replace("ى", "ي")
+    s = s.replace("ة", "ه").replace("ى", "ي").replace("ث", "ت")
+    s = s.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789"))
     return re.sub(r"\s+", " ", s)
 
 
+def usable(d) -> bool:
+    e = d.entity
+    if getattr(e, "deactivated", False) or getattr(e, "migrated_to", None) or getattr(e, "left", False):
+        return False
+    return d.is_group or d.is_channel
+
+
 def match_group(dialogs, wanted: str):
-    """Exact title first (ignoring case, spaces and alef/ta-marbuta forms), then a unique partial match."""
+    """Exact title first, then the one group whose title contains every word written."""
     w = norm_title(wanted)
-    groups = [d for d in dialogs if d.is_group or d.is_channel]
+    groups = [d for d in dialogs if usable(d)]
     exact = [d for d in groups if norm_title(d.name or "") == w]
     if len(exact) == 1:
         return exact[0], None
     if len(exact) > 1:
         return None, "More than one group has exactly this name: " + ", ".join(d.name for d in exact)
-    partial = [d for d in groups if w in norm_title(d.name or "")]
+    words = w.split()
+    partial = [d for d in groups if all(t in norm_title(d.name or "").replace(" ", "") for t in words)]
     if len(partial) == 1:
         return partial[0], None
     if partial:
@@ -241,7 +283,8 @@ async def list_groups() -> None:
         await client.disconnect()
 
 
-async def send(meeting: str, group: str, ended_within_hours: float, max_wait_min: float, poll_sec: int) -> None:
+async def send(meeting: str, group: str, ended_within_hours: float, max_wait_min: float, poll_sec: int,
+               topic: str = "") -> None:
     client = await connect()
     try:
         dialogs = await client.get_dialogs()
@@ -254,8 +297,9 @@ async def send(meeting: str, group: str, ended_within_hours: float, max_wait_min
         sent = await sent_uuids(client)
         try:
             rec, parts, token = await asyncio.to_thread(
-                wait_for_recording, normalize_meeting(meeting), ended_within_hours, sent, max_wait_min, poll_sec)
-        except SystemExit as e:
+                wait_for_recording, normalize_meeting(meeting), ended_within_hours, sent, max_wait_min, poll_sec,
+                topic)
+        except (SystemExit, Ambiguous) as e:
             await client.send_message("me", f"❌ ريكورد زووم ما اتبعتش لجروب {target.name}: {e}")
             raise
 
@@ -289,7 +333,9 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--meeting", default="latest", help="Zoom meeting ID, or 'latest'")
     ap.add_argument("--group", help="Telegram group name (or part of it)")
+    ap.add_argument("--topic", default="", help="words that must be in the Zoom meeting title")
     ap.add_argument("--list-groups", action="store_true")
+    ap.add_argument("--list-recordings", action="store_true")
     ap.add_argument("--ended-within-hours", type=float, default=1.5,
                     help="only recordings that ended at most this long before the request "
                          "(raise it to send an older recording)")
@@ -300,9 +346,12 @@ def main() -> None:
     if a.list_groups:
         asyncio.run(list_groups())
         return
+    if a.list_recordings:
+        list_recordings()
+        return
     if not a.group:
         sys.exit("--group is required")
-    asyncio.run(send(a.meeting, a.group, a.ended_within_hours, a.max_wait_min, a.poll_sec))
+    asyncio.run(send(a.meeting, a.group, a.ended_within_hours, a.max_wait_min, a.poll_sec, a.topic))
 
 
 if __name__ == "__main__":
