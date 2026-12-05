@@ -229,7 +229,14 @@ async def list_groups() -> None:
     try:
         async for d in client.iter_dialogs():
             if d.is_group or d.is_channel:
-                print(d.name)
+                e = d.entity
+                kind = "channel" if getattr(e, "broadcast", False) else "group"
+                flags = [f for f in ("deactivated", "left", "creator") if getattr(e, f, False)]
+                if getattr(e, "migrated_to", None):
+                    flags.append("migrated")
+                if getattr(e, "admin_rights", None):
+                    flags.append("admin")
+                print(f"{d.name} | {kind} id={d.id} {' '.join(flags)}")
     finally:
         await client.disconnect()
 
