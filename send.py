@@ -1,0 +1,302 @@
+"""Send a Zoom cloud recording to a Telegram group.
+
+Runs on GitHub Actions. Waits until Zoom finishes processing the recording,
+downloads the MP4 to the runner, and uploads it to the group from the user's
+own Telegram account (no caption). Reports the result in Saved Messages.
+
+Environment (GitHub secrets):
+  ZOOM_ACCOUNT_ID, ZOOM_CLIENT_ID, ZOOM_CLIENT_SECRET, ZOOM_USER
+  TG_API_ID, TG_API_HASH, TG_SESSION
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import re
+import sys
+import tempfile
+import time
+import urllib.parse
+from datetime import datetime, timedelta, timezone
+
+import requests
+
+ZOOM_API = "https://api.zoom.us/v2"
+
+# Which Zoom MP4 to send, best first. Anything else falls back to the largest MP4.
+PREFERRED_TYPES = [
+    "shared_screen_with_speaker_view",
+    "shared_screen_with_speaker_view(CC)",
+    "speaker_view",
+    "shared_screen_with_gallery_view",
+    "active_speaker",
+    "shared_screen",
+    "gallery_view",
+]
+
+
+def log(msg: str) -> None:
+    print(f"[{datetime.now(timezone.utc):%H:%M:%S}] {msg}", flush=True)
+
+
+# ---------------------------------------------------------------- Zoom ----
+
+def zoom_token() -> str:
+    r = requests.post(
+        "https://zoom.us/oauth/token",
+        params={"grant_type": "account_credentials", "account_id": os.environ["ZOOM_ACCOUNT_ID"]},
+        auth=(os.environ["ZOOM_CLIENT_ID"], os.environ["ZOOM_CLIENT_SECRET"]),
+        timeout=30,
+    )
+    if r.status_code != 200:
+        raise SystemExit(f"Zoom login failed ({r.status_code}): {r.text[:300]}")
+    return r.json()["access_token"]
+
+
+def parse_time(s: str) -> datetime:
+    return datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+
+def normalize_meeting(meeting: str) -> str:
+    m = meeting.strip()
+    if m.lower() == "latest":
+        return "latest"
+    digits = re.sub(r"[\s\-]", "", m)
+    if digits.isdigit():
+        return digits
+    # A meeting UUID: Zoom wants it double-encoded when it has / or //.
+    enc = urllib.parse.quote(m, safe="")
+    if m.startswith("/") or "//" in m:
+        enc = urllib.parse.quote(enc, safe="")
+    return enc
+
+
+def fetch_recordings(token: str, meeting: str) -> list[dict]:
+    """The recordings Zoom currently lists: the user's last two days, or one meeting's latest."""
+    headers = {"Authorization": f"Bearer {token}"}
+    if meeting == "latest":
+        today = datetime.now(timezone.utc).date()
+        r = requests.get(
+            f"{ZOOM_API}/users/{urllib.parse.quote(os.environ.get('ZOOM_USER') or 'me')}/recordings",
+            headers=headers,
+            params={"from": str(today - timedelta(days=2)), "to": str(today + timedelta(days=1)), "page_size": 100},
+            timeout=30,
+        )
+        r.raise_for_status()
+        return r.json().get("meetings") or []
+    r = requests.get(f"{ZOOM_API}/meetings/{meeting}/recordings", headers=headers, timeout=30)
+    if r.status_code == 404:
+        return []
+    r.raise_for_status()
+    return [r.json()]
+
+
+def recording_end(rec: dict) -> datetime:
+    ends = [parse_time(f["recording_end"]) for f in rec.get("recording_files") or [] if f.get("recording_end")]
+    if ends:
+        return max(ends)
+    return parse_time(rec["start_time"]) + timedelta(minutes=rec.get("duration") or 0)
+
+
+def choose(recs: list[dict], ended_after: datetime, sent: set[str]):
+    """Newest recording that ended after `ended_after` and was not sent before.
+
+    Returns (rec, parts, status): parts is empty while the recording is still processing.
+    """
+    fresh = [r for r in recs if recording_end(r) >= ended_after and r.get("uuid") not in sent]
+    if not fresh:
+        return None, [], "Zoom has no new recording yet"
+    rec = max(fresh, key=lambda r: parse_time(r["start_time"]))
+    parts = pick_mp4s(rec)
+    if not is_ready(parts):
+        return rec, [], "still processing"
+    return rec, parts, "ready"
+
+
+def pick_mp4s(rec: dict) -> list[dict]:
+    """The MP4 parts to send: one view type, every part of it, in time order."""
+    mp4s = [f for f in rec.get("recording_files") or [] if (f.get("file_type") or "").upper() == "MP4"]
+    if not mp4s:
+        return []
+    types = {f.get("recording_type") for f in mp4s}
+    chosen_type = next((t for t in PREFERRED_TYPES if t in types), None)
+    if chosen_type is None:
+        chosen_type = max(mp4s, key=lambda f: f.get("file_size") or 0).get("recording_type")
+    parts = [f for f in mp4s if f.get("recording_type") == chosen_type]
+    return sorted(parts, key=lambda f: f.get("recording_start") or "")
+
+
+def is_ready(parts: list[dict]) -> bool:
+    return bool(parts) and all(
+        (p.get("status") or "").lower() == "completed" and (p.get("file_size") or 0) > 0 for p in parts
+    )
+
+
+def wait_for_recording(meeting: str, ended_within_hours: float, sent: set[str],
+                       max_wait_min: float, poll_sec: int):
+    deadline = time.monotonic() + max_wait_min * 60
+    ended_after = datetime.now(timezone.utc) - timedelta(hours=ended_within_hours)
+    while True:
+        token = zoom_token()  # tokens last an hour; take a fresh one each round
+        rec, parts, status = choose(fetch_recordings(token, meeting), ended_after, sent)
+        if parts:
+            log(f"Ready: '{rec.get('topic')}' started {parse_time(rec['start_time']):%Y-%m-%d %H:%M} UTC, "
+                f"{len(parts)} MP4 part(s)")
+            return rec, parts, token
+        if time.monotonic() > deadline:
+            raise SystemExit(f"Gave up after {max_wait_min:.0f} minutes: {status}")
+        log(f"{status}; checking again in {poll_sec // 60} min")
+        time.sleep(poll_sec)
+
+
+def download(part: dict, token: str, dest: str) -> None:
+    size = part.get("file_size") or 0
+    with requests.get(part["download_url"], headers={"Authorization": f"Bearer {token}"},
+                      stream=True, timeout=120, allow_redirects=True) as r:
+        r.raise_for_status()
+        got, next_log = 0, 0
+        with open(dest, "wb") as fh:
+            for chunk in r.iter_content(chunk_size=4 * 1024 * 1024):
+                fh.write(chunk)
+                got += len(chunk)
+                if got >= next_log:
+                    log(f"  downloaded {got / 1e6:.0f} / {size / 1e6:.0f} MB")
+                    next_log += 200 * 1024 * 1024
+    if size and got != size:
+        raise SystemExit(f"Download incomplete: {got} of {size} bytes")
+    log(f"  download done ({got / 1e6:.0f} MB)")
+
+
+# ------------------------------------------------------------ Telegram ----
+
+def norm_title(s: str) -> str:
+    s = s.strip().lower()
+    s = re.sub("[إأآ]", "ا", s)
+    s = s.replace("ة", "ه").replace("ى", "ي")
+    return re.sub(r"\s+", " ", s)
+
+
+def match_group(dialogs, wanted: str):
+    """Exact title first (ignoring case, spaces and alef/ta-marbuta forms), then a unique partial match."""
+    w = norm_title(wanted)
+    groups = [d for d in dialogs if d.is_group or d.is_channel]
+    exact = [d for d in groups if norm_title(d.name or "") == w]
+    if len(exact) == 1:
+        return exact[0], None
+    if len(exact) > 1:
+        return None, "More than one group has exactly this name: " + ", ".join(d.name for d in exact)
+    partial = [d for d in groups if w in norm_title(d.name or "")]
+    if len(partial) == 1:
+        return partial[0], None
+    if partial:
+        return None, "This name matches several groups, write it more fully: " + ", ".join(d.name for d in partial)
+    return None, "No group has this name. Your groups: " + ", ".join(d.name for d in groups)
+
+
+def tg_client():
+    from telethon import TelegramClient
+    from telethon.sessions import StringSession
+
+    return TelegramClient(StringSession(os.environ["TG_SESSION"]), int(os.environ["TG_API_ID"]), os.environ["TG_API_HASH"])
+
+
+SENT_TAG = "zoom-uuid:"
+
+
+async def connect():
+    client = tg_client()
+    await client.connect()
+    if not await client.is_user_authorized():
+        await client.disconnect()
+        raise SystemExit("TG_SESSION is not logged in: run make_session.py again")
+    return client
+
+
+async def sent_uuids(client) -> set[str]:
+    """Recordings already sent: their UUIDs are in our own confirmations in Saved Messages."""
+    out = set()
+    async for m in client.iter_messages("me", search=SENT_TAG, limit=500):
+        for line in (m.message or "").splitlines():
+            if line.startswith(SENT_TAG):
+                out.add(line[len(SENT_TAG):].strip())
+    return out
+
+
+async def list_groups() -> None:
+    client = await connect()
+    try:
+        async for d in client.iter_dialogs():
+            if d.is_group or d.is_channel:
+                print(d.name)
+    finally:
+        await client.disconnect()
+
+
+async def send(meeting: str, group: str, ended_within_hours: float, max_wait_min: float, poll_sec: int) -> None:
+    client = await connect()
+    try:
+        dialogs = await client.get_dialogs()
+        target, err = match_group(dialogs, group)
+        if err:
+            await client.send_message("me", f"❌ ريكورد زووم ما اتبعتش: {err}")
+            raise SystemExit(err)
+        log(f"Target group: {target.name}")
+
+        sent = await sent_uuids(client)
+        try:
+            rec, parts, token = await asyncio.to_thread(
+                wait_for_recording, normalize_meeting(meeting), ended_within_hours, sent, max_wait_min, poll_sec)
+        except SystemExit as e:
+            await client.send_message("me", f"❌ ريكورد زووم ما اتبعتش لجروب {target.name}: {e}")
+            raise
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for i, part in enumerate(parts, 1):
+                path = os.path.join(tmp, f"recording-{i}.mp4")
+                log(f"Part {i}/{len(parts)}: downloading")
+                await asyncio.to_thread(download, part, token, path)
+
+                last = [0]
+
+                def progress(sent, total):
+                    pct = int(sent * 100 / total) if total else 0
+                    if pct >= last[0] + 10:
+                        last[0] = pct
+                        log(f"  uploaded {pct}%")
+
+                log(f"Part {i}/{len(parts)}: uploading to Telegram")
+                await client.send_file(target, path, supports_streaming=True, progress_callback=progress)
+                os.remove(path)
+
+        extra = f" ({len(parts)} أجزاء)" if len(parts) > 1 else ""
+        await client.send_message(
+            "me", f"✅ ريكورد زووم اتبعت على جروب {target.name}{extra}\n\n{SENT_TAG} {rec.get('uuid')}")
+        log("Done")
+    finally:
+        await client.disconnect()
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--meeting", default="latest", help="Zoom meeting ID, or 'latest'")
+    ap.add_argument("--group", help="Telegram group name (or part of it)")
+    ap.add_argument("--list-groups", action="store_true")
+    ap.add_argument("--ended-within-hours", type=float, default=1.5,
+                    help="only recordings that ended at most this long before the request "
+                         "(raise it to send an older recording)")
+    ap.add_argument("--max-wait-min", type=float, default=240)
+    ap.add_argument("--poll-sec", type=int, default=180)
+    a = ap.parse_args()
+
+    if a.list_groups:
+        asyncio.run(list_groups())
+        return
+    if not a.group:
+        sys.exit("--group is required")
+    asyncio.run(send(a.meeting, a.group, a.ended_within_hours, a.max_wait_min, a.poll_sec))
+
+
+if __name__ == "__main__":
+    main()

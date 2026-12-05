@@ -1,0 +1,46 @@
+name: Send Zoom recording to Telegram
+
+on:
+  workflow_dispatch:
+    inputs:
+      group:
+        description: "Telegram group name (or part of it). Write 'list' to print your groups."
+        required: true
+      meeting:
+        description: "Zoom meeting ID, or 'latest' for the newest recording"
+        required: true
+        default: latest
+      ended_within_hours:
+        description: "Only recordings that ended at most this many hours ago"
+        required: true
+        default: "1.5"
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Send
+        env:
+          ZOOM_ACCOUNT_ID: ${{ secrets.ZOOM_ACCOUNT_ID }}
+          ZOOM_CLIENT_ID: ${{ secrets.ZOOM_CLIENT_ID }}
+          ZOOM_CLIENT_SECRET: ${{ secrets.ZOOM_CLIENT_SECRET }}
+          ZOOM_USER: ${{ secrets.ZOOM_USER }}
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          TG_SESSION: ${{ secrets.TG_SESSION }}
+          GROUP: ${{ inputs.group }}
+          MEETING: ${{ inputs.meeting }}
+          ENDED_WITHIN: ${{ inputs.ended_within_hours }}
+        run: |
+          if [ "$GROUP" = "list" ]; then
+            python send.py --list-groups
+          else
+            python send.py --group "$GROUP" --meeting "$MEETING" --ended-within-hours "$ENDED_WITHIN"
+          fi
