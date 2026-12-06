@@ -285,24 +285,35 @@ async def list_groups() -> None:
 
 async def send(meeting: str, group: str, ended_within_hours: float, max_wait_min: float, poll_sec: int,
                topic: str = "") -> None:
+    # Telegram cancels a login that is connected from two places at once, so the
+    # connection is never held open while waiting for Zoom.
     client = await connect()
     try:
-        dialogs = await client.get_dialogs()
-        target, err = match_group(dialogs, group)
+        target, err = match_group(await client.get_dialogs(), group)
         if err:
             await client.send_message("me", f"❌ ريكورد زووم ما اتبعتش: {err}")
             raise SystemExit(err)
         log(f"Target group: {target.name}")
-
+        target_id, target_name = target.id, target.name
         sent = await sent_uuids(client)
-        try:
-            rec, parts, token = await asyncio.to_thread(
-                wait_for_recording, normalize_meeting(meeting), ended_within_hours, sent, max_wait_min, poll_sec,
-                topic)
-        except (SystemExit, Ambiguous) as e:
-            await client.send_message("me", f"❌ ريكورد زووم ما اتبعتش لجروب {target.name}: {e}")
-            raise
+    finally:
+        await client.disconnect()
 
+    failure = None
+    try:
+        rec, parts, token = await asyncio.to_thread(
+            wait_for_recording, normalize_meeting(meeting), ended_within_hours, sent, max_wait_min, poll_sec, topic)
+    except (SystemExit, Ambiguous) as e:
+        failure = e
+
+    client = await connect()
+    try:
+        if failure is not None:
+            await client.send_message("me", f"❌ ريكورد زووم ما اتبعتش لجروب {target_name}: {failure}")
+            raise failure
+        target = next((d for d in await client.get_dialogs() if d.id == target_id), None)
+        if target is None:
+            raise SystemExit(f"group not found any more: {target_name}")
         await deliver(client, target, rec, parts, token)
         log("Done")
     finally:
