@@ -368,12 +368,14 @@ def cairo(dt: datetime) -> datetime:
         return dt.astimezone(timezone(timedelta(hours=2)))
 
 
-def match_slot(rec: dict, slots: list[dict], tolerance_min: float):
+def match_slot(rec: dict, slots: list[dict], tolerance_min: float, min_minutes: float = 20):
     """The one timetable slot this recording belongs to: same Cairo weekday, start time
     within the tolerance, and every word of the slot's topic in the Zoom title.
     None when no slot or more than one fits, so other teachers' recordings are left alone."""
     start = cairo(parse_time(rec["start_time"]))
     title = norm_title(rec.get("topic") or "")
+    if recording_end(rec) - parse_time(rec["start_time"]) < timedelta(minutes=min_minutes):
+        return None  # a false start or a leftover fragment, not a session
     hits = []
     for s in slots:
         if DAYS[s["day"]] != start.weekday():
