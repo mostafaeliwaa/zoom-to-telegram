@@ -146,23 +146,32 @@ def is_ready(parts: list[dict]) -> bool:
     )
 
 
-def list_recordings(days: int = 3) -> None:
+def load_schedule() -> dict:
+    import json
+
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "schedule.json"), encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def list_recordings(days: int = 8) -> None:
+    """Dry run: every recording of the last days and the group the timetable would send it to."""
+    cfg = load_schedule()
     token = zoom_token()
     today = datetime.now(timezone.utc).date()
     r = requests.get(
         f"{ZOOM_API}/users/{urllib.parse.quote(os.environ.get('ZOOM_USER') or 'me')}/recordings",
         headers={"Authorization": f"Bearer {token}"},
-        params={"from": str(today - timedelta(days=days)), "to": str(today + timedelta(days=1)), "page_size": 100},
+        params={"from": str(today - timedelta(days=days)), "to": str(today + timedelta(days=1)), "page_size": 300},
         timeout=30,
     )
     r.raise_for_status()
     for m in sorted(r.json().get("meetings") or [], key=lambda m: m["start_time"]):
         parts = pick_mp4s(m)
         state = "ready" if is_ready(parts) else "processing"
-        cairo = parse_time(m["start_time"]) + timedelta(hours=2)
-        print(f"{cairo:%a %d %b %H:%M} Cairo | ended {recording_end(m) + timedelta(hours=2):%H:%M} | "
-              f"'{m.get('topic')}' | id={m.get('id')} | {state} | "
-              f"{sum(p.get('file_size') or 0 for p in parts) / 1e6:.0f} MB")
+        slot = match_slot(m, cfg["slots"], cfg.get("tolerance_minutes", 60))
+        print(f"{cairo(parse_time(m['start_time'])):%a %d %b %H:%M} to {cairo(recording_end(m)):%H:%M} Cairo | "
+              f"'{m.get('topic')}' | {state} | {sum(p.get('file_size') or 0 for p in parts) / 1e6:.0f} MB | "
+              f"-> {slot['name'] if slot else 'SKIP'}")
 
 
 def wait_for_recording(meeting: str, ended_within_hours: float, sent: set[str],
@@ -390,10 +399,7 @@ async def tagged(client, tag: str) -> set[str]:
 
 async def auto(lookback_hours: float) -> None:
     """One pass: send every ready, unsent recording of the last hours that fits the timetable."""
-    import json
-
-    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "schedule.json"), encoding="utf-8") as fh:
-        cfg = json.load(fh)
+    cfg = load_schedule()
     slots, tolerance = cfg["slots"], cfg.get("tolerance_minutes", 60)
 
     token = zoom_token()
