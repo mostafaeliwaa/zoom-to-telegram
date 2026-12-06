@@ -303,27 +303,131 @@ async def send(meeting: str, group: str, ended_within_hours: float, max_wait_min
             await client.send_message("me", f"❌ ريكورد زووم ما اتبعتش لجروب {target.name}: {e}")
             raise
 
-        with tempfile.TemporaryDirectory() as tmp:
-            for i, part in enumerate(parts, 1):
-                path = os.path.join(tmp, f"recording-{i}.mp4")
-                log(f"Part {i}/{len(parts)}: downloading")
-                await asyncio.to_thread(download, part, token, path)
+        await deliver(client, target, rec, parts, token)
+        log("Done")
+    finally:
+        await client.disconnect()
 
-                last = [0]
 
-                def progress(sent, total):
-                    pct = int(sent * 100 / total) if total else 0
-                    if pct >= last[0] + 10:
-                        last[0] = pct
-                        log(f"  uploaded {pct}%")
+async def deliver(client, target, rec: dict, parts: list[dict], token: str) -> None:
+    """Download the parts, upload them to the group, and note the recording as sent."""
+    with tempfile.TemporaryDirectory() as tmp:
+        for i, part in enumerate(parts, 1):
+            path = os.path.join(tmp, f"recording-{i}.mp4")
+            log(f"Part {i}/{len(parts)}: downloading")
+            await asyncio.to_thread(download, part, token, path)
 
-                log(f"Part {i}/{len(parts)}: uploading to Telegram")
-                await client.send_file(target, path, supports_streaming=True, progress_callback=progress)
-                os.remove(path)
+            last = [0]
 
-        extra = f" ({len(parts)} أجزاء)" if len(parts) > 1 else ""
-        await client.send_message(
-            "me", f"✅ ريكورد زووم اتبعت على جروب {target.name}{extra}\n\n{SENT_TAG} {rec.get('uuid')}")
+            def progress(sent, total):
+                pct = int(sent * 100 / total) if total else 0
+                if pct >= last[0] + 10:
+                    last[0] = pct
+                    log(f"  uploaded {pct}%")
+
+            log(f"Part {i}/{len(parts)}: uploading to Telegram")
+            await client.send_file(target, path, supports_streaming=True, progress_callback=progress)
+            os.remove(path)
+
+    extra = f" ({len(parts)} أجزاء)" if len(parts) > 1 else ""
+    await client.send_message(
+        "me", f"✅ ريكورد زووم اتبعت على جروب {target.name}{extra}\n\n{SENT_TAG} {rec.get('uuid')}")
+
+
+# ------------------------------------------------------------ Auto mode ----
+
+DAYS = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6}
+FAIL_TAG = "zoom-fail:"
+
+
+def cairo(dt: datetime) -> datetime:
+    try:
+        from zoneinfo import ZoneInfo
+        return dt.astimezone(ZoneInfo("Africa/Cairo"))
+    except Exception:  # no timezone database (Windows without tzdata): winter offset
+        return dt.astimezone(timezone(timedelta(hours=2)))
+
+
+def match_slot(rec: dict, slots: list[dict], tolerance_min: float):
+    """The one timetable slot this recording belongs to: same Cairo weekday, start time
+    within the tolerance, and every word of the slot's topic in the Zoom title.
+    None when no slot or more than one fits, so other teachers' recordings are left alone."""
+    start = cairo(parse_time(rec["start_time"]))
+    title = norm_title(rec.get("topic") or "")
+    hits = []
+    for s in slots:
+        if DAYS[s["day"]] != start.weekday():
+            continue
+        h, m = map(int, s["time"].split(":"))
+        planned = start.replace(hour=h, minute=m, second=0, microsecond=0)
+        if abs((start - planned).total_seconds()) > tolerance_min * 60:
+            continue
+        if not all(w in title for w in norm_title(s["topic"]).split()):
+            continue
+        hits.append(s)
+    return hits[0] if len(hits) == 1 else None
+
+
+async def tagged(client, tag: str) -> set[str]:
+    out = set()
+    async for m in client.iter_messages("me", search=tag, limit=500):
+        for line in (m.message or "").splitlines():
+            if line.startswith(tag):
+                out.add(line[len(tag):].strip())
+    return out
+
+
+async def auto(lookback_hours: float) -> None:
+    """One pass: send every ready, unsent recording of the last hours that fits the timetable."""
+    import json
+
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "schedule.json"), encoding="utf-8") as fh:
+        cfg = json.load(fh)
+    slots, tolerance = cfg["slots"], cfg.get("tolerance_minutes", 60)
+
+    token = zoom_token()
+    since = datetime.now(timezone.utc) - timedelta(hours=lookback_hours)
+    recs = [r for r in fetch_recordings(token, "latest") if recording_end(r) >= since]
+    todo = []
+    for r in sorted(recs, key=lambda r: r["start_time"]):
+        slot = match_slot(r, slots, tolerance)
+        when = f"{cairo(parse_time(r['start_time'])):%a %H:%M}"
+        if slot is None:
+            log(f"skip (not in the timetable): {when} '{r.get('topic')}'")
+        elif not is_ready(pick_mp4s(r)):
+            log(f"not ready yet: {when} '{r.get('topic')}'")
+        else:
+            todo.append((r, slot))
+    if not todo:
+        log("Nothing to send")
+        return
+
+    client = await connect()
+    try:
+        sent = await tagged(client, SENT_TAG)
+        todo = [(r, s) for r, s in todo if r.get("uuid") not in sent]
+        if not todo:
+            log("Everything ready was already sent")
+            return
+        failed = await tagged(client, FAIL_TAG)
+        by_id = {d.id: d for d in await client.get_dialogs()}
+        errors = 0
+        for r, slot in todo:
+            log(f"Sending '{r.get('topic')}' -> {slot['name']}")
+            try:
+                target = by_id.get(slot["group_id"])
+                if target is None:
+                    raise RuntimeError(f"group not found: {slot['name']}")
+                await deliver(client, target, r, pick_mp4s(r), token)
+            except Exception as e:  # keep going with the other recordings; the next run retries
+                errors += 1
+                log(f"FAILED: {e!r}")
+                if r.get("uuid") not in failed:
+                    await client.send_message(
+                        "me", f"❌ ريكورد زووم ما اتبعتش لجروب {slot['name']}: {e}\nهيتجرب تاني لوحده.\n\n"
+                              f"{FAIL_TAG} {r.get('uuid')}")
+        if errors:
+            raise SystemExit(f"{errors} recording(s) failed")
         log("Done")
     finally:
         await client.disconnect()
@@ -336,6 +440,8 @@ def main() -> None:
     ap.add_argument("--topic", default="", help="words that must be in the Zoom meeting title")
     ap.add_argument("--list-groups", action="store_true")
     ap.add_argument("--list-recordings", action="store_true")
+    ap.add_argument("--auto", action="store_true", help="send whatever fits schedule.json, then exit")
+    ap.add_argument("--lookback-hours", type=float, default=36)
     ap.add_argument("--ended-within-hours", type=float, default=1.5,
                     help="only recordings that ended at most this long before the request "
                          "(raise it to send an older recording)")
@@ -348,6 +454,9 @@ def main() -> None:
         return
     if a.list_recordings:
         list_recordings()
+        return
+    if a.auto:
+        asyncio.run(auto(a.lookback_hours))
         return
     if not a.group:
         sys.exit("--group is required")
