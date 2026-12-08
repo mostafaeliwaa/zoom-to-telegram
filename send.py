@@ -168,7 +168,7 @@ def list_recordings(days: int = 8) -> None:
     for m in sorted(r.json().get("meetings") or [], key=lambda m: m["start_time"]):
         parts = pick_mp4s(m)
         state = "ready" if is_ready(parts) else "processing"
-        slot = match_slot(m, cfg["slots"], cfg.get("tolerance_minutes", 60))
+        slot = match_slot(m, cfg["slots"], cfg.get("tolerance_minutes", 60), exclude=cfg.get("exclude", ()))
         print(f"{cairo(parse_time(m['start_time'])):%a %d %b %H:%M} to {cairo(recording_end(m)):%H:%M} Cairo | "
               f"'{m.get('topic')}' | {state} | {sum(p.get('file_size') or 0 for p in parts) / 1e6:.0f} MB | "
               f"-> {slot['name'] if slot else 'SKIP'}")
@@ -368,7 +368,8 @@ def cairo(dt: datetime) -> datetime:
         return dt.astimezone(timezone(timedelta(hours=2)))
 
 
-def match_slot(rec: dict, slots: list[dict], tolerance_min: float, min_minutes: float = 20):
+def match_slot(rec: dict, slots: list[dict], tolerance_min: float, min_minutes: float = 20,
+               exclude: tuple = ()):
     """The one timetable slot this recording belongs to: same Cairo weekday, start time
     within the tolerance, and every word of the slot's topic in the Zoom title.
     None when no slot or more than one fits, so other teachers' recordings are left alone."""
@@ -376,6 +377,8 @@ def match_slot(rec: dict, slots: list[dict], tolerance_min: float, min_minutes: 
     title = norm_title(rec.get("topic") or "")
     if recording_end(rec) - parse_time(rec["start_time"]) < timedelta(minutes=min_minutes):
         return None  # a false start or a leftover fragment, not a session
+    if any(norm_title(x) in title for x in exclude):
+        return None  # another teacher's session on the shared Zoom account
     hits = []
     for s in slots:
         if DAYS[s["day"]] != start.weekday():
@@ -409,7 +412,7 @@ async def auto(lookback_hours: float) -> None:
     recs = [r for r in fetch_recordings(token, "latest") if recording_end(r) >= since]
     todo = []
     for r in sorted(recs, key=lambda r: r["start_time"]):
-        slot = match_slot(r, slots, tolerance)
+        slot = match_slot(r, slots, tolerance, exclude=cfg.get("exclude", ()))
         when = f"{cairo(parse_time(r['start_time'])):%a %H:%M}"
         if slot is None:
             log(f"skip (not in the timetable): {when} '{r.get('topic')}'")
