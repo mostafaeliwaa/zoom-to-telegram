@@ -402,34 +402,66 @@ async def tagged(client, tag: str) -> set[str]:
     return out
 
 
+def due_slots(slots: list[dict], now: datetime, within_hours: float = 6) -> list[dict]:
+    """Timetable slots whose session started in the last hours (Cairo time), so a
+    recording of them is expected by now or soon."""
+    now = cairo(now)
+    due = []
+    for s in slots:
+        h, m = map(int, s["time"].split(":"))
+        planned = now.replace(hour=h, minute=m, second=0, microsecond=0)
+        planned -= timedelta(days=(now.weekday() - DAYS[s["day"]]) % 7)
+        if planned > now:
+            planned -= timedelta(days=7)
+        if now - planned <= timedelta(hours=within_hours):
+            due.append(s)
+    return due
+
+
+def count_pending(slots: list[dict], matched: list[tuple], sent: set[str], now: datetime) -> int:
+    """How many due slots still have no sent recording. `matched` is (recording, slot) pairs."""
+    done = [s for r, s in matched if r.get("uuid") in sent]
+    return sum(1 for s in due_slots(slots, now) if not any(s is d for d in done))
+
+
+def report_pending(n: int) -> None:
+    """Tell the workflow, which shows it as the 'all-sent' step the PC trigger looks for."""
+    log(f"Sessions still waiting for a recording: {n}")
+    out = os.environ.get("GITHUB_OUTPUT")
+    if out:
+        with open(out, "a", encoding="utf-8") as fh:
+            fh.write(f"pending={n}\n")
+
+
 async def auto(lookback_hours: float) -> None:
     """One pass: send every ready, unsent recording of the last hours that fits the timetable."""
     cfg = load_schedule()
     slots, tolerance = cfg["slots"], cfg.get("tolerance_minutes", 60)
 
     token = zoom_token()
-    since = datetime.now(timezone.utc) - timedelta(hours=lookback_hours)
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(hours=lookback_hours)
     recs = [r for r in fetch_recordings(token, "latest") if recording_end(r) >= since]
-    todo = []
+    matched, ready = [], []
     for r in sorted(recs, key=lambda r: r["start_time"]):
         slot = match_slot(r, slots, tolerance, exclude=cfg.get("exclude", ()))
         when = f"{cairo(parse_time(r['start_time'])):%a %H:%M}"
         if slot is None:
             log(f"skip (not in the timetable): {when} '{r.get('topic')}'")
-        elif not is_ready(pick_mp4s(r)):
-            log(f"not ready yet: {when} '{r.get('topic')}'")
+            continue
+        matched.append((r, slot))
+        if is_ready(pick_mp4s(r)):
+            ready.append((r, slot))
         else:
-            todo.append((r, slot))
-    if not todo:
-        log("Nothing to send")
-        return
+            log(f"not ready yet: {when} '{r.get('topic')}'")
 
     client = await connect()
     try:
         sent = await tagged(client, SENT_TAG)
-        todo = [(r, s) for r, s in todo if r.get("uuid") not in sent]
+        todo = [(r, s) for r, s in ready if r.get("uuid") not in sent]
         if not todo:
-            log("Everything ready was already sent")
+            log("Nothing new to send")
+            report_pending(count_pending(slots, matched, sent, now))
             return
         failed = await tagged(client, FAIL_TAG)
         by_id = {d.id: d for d in await client.get_dialogs()}
@@ -441,6 +473,7 @@ async def auto(lookback_hours: float) -> None:
                 if target is None:
                     raise RuntimeError(f"group not found: {slot['name']}")
                 await deliver(client, target, r, pick_mp4s(r), token)
+                sent.add(r.get("uuid"))
             except Exception as e:  # keep going with the other recordings; the next run retries
                 errors += 1
                 log(f"FAILED: {e!r}")
@@ -448,6 +481,7 @@ async def auto(lookback_hours: float) -> None:
                     await client.send_message(
                         "me", f"❌ ريكورد زووم ما اتبعتش لجروب {slot['name']}: {e}\nهيتجرب تاني لوحده.\n\n"
                               f"{FAIL_TAG} {r.get('uuid')}")
+        report_pending(count_pending(slots, matched, sent, now))
         if errors:
             raise SystemExit(f"{errors} recording(s) failed")
         log("Done")

@@ -6,7 +6,7 @@ on:
     - cron: "7,22,37,52 18-23 * * 0,2,3,6" # Sat, Sun, Tue, Wed evenings (Cairo 8 pm to 2 am)
     - cron: "7,22,37,52 0 * * 0,1,3,4"   # the hour after midnight UTC that follows them
     - cron: "7,22,37,52 8-11 * * 5"      # Friday morning session
-    - cron: "43 * * * *"               # hourly safety net: GitHub often drops or delays the runs above
+    - cron: "43 */3 * * *"             # safety net every 3 hours: GitHub often drops or delays the runs above
   workflow_dispatch:
 
 concurrency:
@@ -25,6 +25,7 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
       - name: Send
+        id: send
         env:
           ZOOM_ACCOUNT_ID: ${{ secrets.ZOOM_ACCOUNT_ID }}
           ZOOM_CLIENT_ID: ${{ secrets.ZOOM_CLIENT_ID }}
@@ -34,3 +35,7 @@ jobs:
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
           TG_SESSION: ${{ secrets.TG_SESSION }}
         run: python send.py --auto
+      # The PC trigger looks for this step: when it ran, every session due so far is sent.
+      - name: all-sent
+        if: steps.send.outputs.pending == '0'
+        run: echo "all due sessions are sent"
