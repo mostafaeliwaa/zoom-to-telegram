@@ -3,9 +3,10 @@ name: Auto-send recordings by timetable
 # Times are UTC. Cairo is UTC+2 in winter and UTC+3 in summer, so the windows are wide.
 on:
   schedule:
-    - cron: "*/15 18-23 * * 0,2,3,6"   # Sat, Sun, Tue, Wed evenings (Cairo 8 pm to 2 am)
-    - cron: "*/15 0 * * 0,1,3,4"       # the hour after midnight UTC that follows them
-    - cron: "*/15 8-11 * * 5"          # Friday morning session
+    - cron: "7,22,37,52 18-23 * * 0,2,3,6" # Sat, Sun, Tue, Wed evenings (Cairo 8 pm to 2 am)
+    - cron: "7,22,37,52 0 * * 0,1,3,4"   # the hour after midnight UTC that follows them
+    - cron: "7,22,37,52 8-11 * * 5"      # Friday morning session
+    - cron: "43 * * * *"               # hourly safety net: GitHub often drops or delays the runs above
   workflow_dispatch:
 
 concurrency:
