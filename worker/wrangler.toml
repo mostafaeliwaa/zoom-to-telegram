@@ -1,0 +1,18 @@
+name = "zoom-to-telegram-trigger"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+workers_dev = false
+
+# Needs one secret:  npx wrangler secret put GH_TOKEN
+# (a fine-grained GitHub token for this repo only, permission "Actions: Read and write")
+
+[observability]
+enabled = true
+
+# Times are UTC. Cairo is UTC+2 in winter and UTC+3 in summer, so the windows are wide.
+[triggers]
+crons = [
+  "*/10 18-23 * * SAT,SUN,TUE,WED",   # evening sessions: Cairo 8 pm to 2 am
+  "*/10 0 * * SUN,MON,WED,THU",       # the hour after midnight UTC that follows them
+  "*/10 8-12 * * FRI",                # Friday morning session
+]
