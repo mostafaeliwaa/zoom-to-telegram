@@ -9,6 +9,7 @@ const cases = [
   ["last check: still waiting", decide(run("completed", "2026-12-08T21:20:00Z"), skipped, now), "dispatch"],
   ["last check: all sent 10 min ago", decide(run("completed", "2026-12-08T21:20:00Z"), sent, now), "skip"],
   ["last check: all sent 2 h ago", decide(run("completed", "2026-12-08T19:20:00Z"), sent, now), "dispatch"],
+  ["all sent 10 min ago, quiet period 0", decide(run("completed", "2026-12-08T21:20:00Z"), sent, now, 0), "dispatch"],
   ["last check failed (no step)", decide(run("completed", "2026-12-08T21:20:00Z"), [], now), "dispatch"],
 ];
 let bad = 0;

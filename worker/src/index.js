@@ -5,7 +5,7 @@
 // check, less than an hour ago, reported that every due session is sent.
 
 const REPO = "mostafaeliwaa/zoom-to-telegram";
-const QUIET_AFTER_ALL_SENT_MS = 60 * 60 * 1000;
+const QUIET_MINUTES = 60; // env.QUIET_MINUTES overrides it (0 in the live test)
 
 function github(env, path, init = {}) {
   return fetch(`https://api.github.com/repos/${REPO}${path}`, {
@@ -20,12 +20,12 @@ function github(env, path, init = {}) {
 }
 
 // "skip: ..." or "dispatch", from the latest run and its job steps.
-export function decide(run, steps, now) {
+export function decide(run, steps, now, quietMs = QUIET_MINUTES * 60000) {
   if (!run) return "dispatch";
   if (run.status !== "completed") return "skip: a check is already queued or running";
   const allSent = (steps || []).some((s) => s.name === "all-sent" && s.conclusion === "success");
   const age = now - Date.parse(run.created_at);
-  if (allSent && age < QUIET_AFTER_ALL_SENT_MS) return "skip: all due sessions were sent recently";
+  if (allSent && age < quietMs) return "skip: all due sessions were sent recently";
   return "dispatch";
 }
 
@@ -40,7 +40,7 @@ export async function tick(env, now = Date.now()) {
     if (jobs.ok) steps = ((await jobs.json()).jobs[0] || {}).steps || [];
   }
 
-  const decision = decide(run, steps, now);
+  const decision = decide(run, steps, now, Number(env.QUIET_MINUTES ?? QUIET_MINUTES) * 60000);
   if (decision !== "dispatch") return decision;
 
   const d = await github(env, "/actions/workflows/auto.yml/dispatches", {
