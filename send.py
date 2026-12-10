@@ -511,10 +511,10 @@ def find_clip(token: str, title: str) -> dict:
     r = requests.get(f"{ZOOM_API}/clips", headers=h, timeout=30)
     r.raise_for_status()
     words = norm_title(title).split()
-    clips = [c for c in r.json().get("clips") or []
+    clips = [c for c in (r.json().get("clips") or r.json().get("data") or [])
              if all(w in norm_title(c.get("title") or "") for w in words) and c.get("status") == "RECORD_SUCCESS"]
     if not clips:
-        seen = "; ".join(f"'{c.get('title')}' {c.get('status')}" for c in r.json().get("clips") or [])
+        seen = "; ".join(f"'{c.get('title')}' {c.get('status')}" for c in (r.json().get("clips") or r.json().get("data") or []))
         raise SystemExit(f"No finished Zoom Clip has '{title}' in its title. Clips seen: {seen or 'none'}")
     clip = max(clips, key=lambda c: c.get("created_date") or "")
     d = requests.get(f"{ZOOM_API}/clips/{clip['clip_id']}", headers=h, timeout=30)
