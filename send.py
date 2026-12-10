@@ -343,8 +343,10 @@ async def send(meeting: str, group: str, ended_within_hours: float, max_wait_min
         await client.disconnect()
 
 
-async def deliver(client, target, rec: dict, parts: list[dict], token: str) -> None:
-    """Download the parts, upload them to the group, and note the recording as sent."""
+async def deliver(client, target, rec: dict, parts: list[dict], token: str, also: tuple = ()) -> None:
+    """Download the parts, upload them to the group (and the same files to the `also` groups),
+    and note the recording as sent."""
+    sent_media = []
     with tempfile.TemporaryDirectory() as tmp:
         for i, part in enumerate(parts, 1):
             path = os.path.join(tmp, f"recording-{i}.mp4")
@@ -360,10 +362,17 @@ async def deliver(client, target, rec: dict, parts: list[dict], token: str) -> N
                     log(f"  uploaded {pct}%")
 
             log(f"Part {i}/{len(parts)}: uploading to Telegram")
-            await client.send_file(target, path, supports_streaming=True, progress_callback=progress)
+            m = await client.send_file(target, path, supports_streaming=True, progress_callback=progress)
+            sent_media.append(m.media)
             os.remove(path)
+    for g in also:
+        for media in sent_media:
+            await client.send_file(g, media)
+        log(f"Also sent to {g.name}")
 
     extra = f" ({len(parts)} أجزاء)" if len(parts) > 1 else ""
+    if also:
+        extra += " و" + " و".join(g.name for g in also)
     await client.send_message(
         "me", f"✅ ريكورد زووم اتبعت على جروب {target.name}{extra}\n\n{SENT_TAG} {rec.get('uuid')}")
 
@@ -486,7 +495,8 @@ async def auto(lookback_hours: float) -> None:
                 target = by_id.get(slot["group_id"])
                 if target is None:
                     raise RuntimeError(f"group not found: {slot['name']}")
-                await deliver(client, target, r, pick_mp4s(r), token)
+                also = tuple(by_id[g] for g in slot.get("also_group_ids", []) if g in by_id)
+                await deliver(client, target, r, pick_mp4s(r), token, also)
                 sent.add(r.get("uuid"))
             except Exception as e:  # keep going with the other recordings; the next run retries
                 errors += 1
