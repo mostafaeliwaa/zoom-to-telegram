@@ -183,15 +183,6 @@ def list_clips() -> None:
         body = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
         clips = body.get("clips") or body.get("data") or []
         print(f"{path} -> {r.status_code} {body.get('message', '')[:300]}")
-        if path == "/clips" and clips:
-            cid = clips[0].get("clip_id")
-            for extra in (f"/clips/{cid}/download_url", f"/clips/{cid}/download", f"/clips/{cid}/files",
-                          f"/clips/{cid}?include_fields=download_url", f"/clips/{cid}/file"):
-                x = requests.get(ZOOM_API + extra, headers={"Authorization": f"Bearer {token}"}, timeout=30,
-                                 allow_redirects=False)
-                ct = x.headers.get("content-type", "")
-                info = x.json() if ct.startswith("application/json") else {"_type": ct, "_location": x.headers.get("location", "")[:80]}
-                print(f"   {extra.split(cid)[1] or '/'} -> {x.status_code} {str(info)[:300]}")
         for c in clips[:10]:
             print("   ", {k: c.get(k) for k in ("title", "clip_id", "id", "created_date", "status", "file_size", "duration")},
                   "download:", bool(c.get("download_url")))
@@ -538,6 +529,8 @@ def clip_download_url(clip: dict) -> str | None:
     for f in clip.get("files") or clip.get("clip_files") or []:
         if isinstance(f, dict) and f.get("download_url"):
             return f["download_url"]
+    if clip.get("clip_id"):
+        return f"{ZOOM_API}/clips/{clip['clip_id']}/download"  # redirects to the MP4
     return None
 
 
