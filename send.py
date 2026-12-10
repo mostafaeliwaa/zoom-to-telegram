@@ -606,6 +606,73 @@ async def broadcast(clip_title: str, files_dir: str, slots_topic: str, dry: bool
         await client.disconnect()
 
 
+# ------------------------------------------------------------ Copy media ----
+
+def describe(m) -> str:
+    kind = "video" if m.video else "pdf/file" if m.document else "photo" if m.photo else "text"
+    name = ""
+    if m.file is not None:
+        name = m.file.name or ""
+        if m.video and m.file.duration:
+            name += f" {int(m.file.duration) // 60} min"
+        if m.file.size:
+            name += f" {m.file.size / 1e6:.0f} MB"
+    text = (m.message or "").replace("\n", " ")[:60]
+    return f"id={m.id} {cairo(m.date):%a %d %b %H:%M} {kind} {name} {text}".strip()
+
+
+async def list_media(group: str, limit: int) -> None:
+    client = await connect()
+    try:
+        target, err = match_group(await client.get_dialogs(), group)
+        if err:
+            raise SystemExit(err)
+        print(f"== {target.name}")
+        async for m in client.iter_messages(target, limit=limit):
+            if m.media or m.message:
+                print(describe(m))
+    finally:
+        await client.disconnect()
+
+
+async def copy_media(source: str, ids: list[int], targets: list[str], dry: bool) -> None:
+    """Send the media of messages `ids` (oldest first) from `source` to each target group,
+    as new messages (no 'forwarded from'), without downloading them again."""
+    client = await connect()
+    try:
+        dialogs = await client.get_dialogs()
+        src, err = match_group(dialogs, source)
+        if err:
+            raise SystemExit(f"source: {err}")
+        dests = []
+        for t in targets:
+            d, err = match_group(dialogs, t)
+            if err:
+                raise SystemExit(f"target '{t}': {err}")
+            dests.append(d)
+        msgs = [m for m in await client.get_messages(src, ids=ids) if m is not None]
+        if len(msgs) != len(ids):
+            raise SystemExit(f"found {len(msgs)} of {len(ids)} messages in {src.name}")
+        msgs.sort(key=lambda m: m.id)
+        log(f"From: {src.name}")
+        for m in msgs:
+            log(f"  {describe(m)}")
+        for d in dests:
+            log(f"To: {d.name}")
+        if dry:
+            log("Dry run: nothing sent")
+            return
+        for d in dests:
+            for m in msgs:
+                await client.send_file(d, m.media)
+            log(f"Sent to {d.name}")
+        names = "\n".join(f"• {d.name}" for d in dests)
+        await client.send_message("me", f"✅ اتبعت {len(msgs)} رسايل من {src.name} على:\n{names}")
+        log("Done")
+    finally:
+        await client.disconnect()
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--meeting", default="latest", help="Zoom meeting ID, or 'latest'")
@@ -618,6 +685,11 @@ def main() -> None:
     ap.add_argument("--files", default="", help="folder of files to send after the clip")
     ap.add_argument("--slots-topic", default="bacc", help="send to the groups of the slots with this topic")
     ap.add_argument("--dry", action="store_true")
+    ap.add_argument("--list-media", help="group: list its recent messages")
+    ap.add_argument("--limit", type=int, default=40)
+    ap.add_argument("--copy-from", help="group to copy messages from")
+    ap.add_argument("--ids", default="", help="message ids, comma separated")
+    ap.add_argument("--to", default="", help="target groups, separated by |")
     ap.add_argument("--auto", action="store_true", help="send whatever fits schedule.json, then exit")
     ap.add_argument("--lookback-hours", type=float, default=36)
     ap.add_argument("--ended-within-hours", type=float, default=1.5,
@@ -629,6 +701,14 @@ def main() -> None:
 
     if a.list_groups:
         asyncio.run(list_groups())
+        return
+    if a.list_media:
+        asyncio.run(list_media(a.list_media, a.limit))
+        return
+    if a.copy_from:
+        ids = [int(x) for x in a.ids.replace(" ", "").split(",") if x]
+        targets = [t.strip() for t in a.to.split("|") if t.strip()]
+        asyncio.run(copy_media(a.copy_from, ids, targets, a.dry))
         return
     if a.broadcast_clip:
         asyncio.run(broadcast(a.broadcast_clip, a.files, a.slots_topic, a.dry))

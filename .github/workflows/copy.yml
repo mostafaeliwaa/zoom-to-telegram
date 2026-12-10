@@ -1,0 +1,60 @@
+name: Copy Telegram messages between groups
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "groups = list groups, media = list a group's messages, copy = copy messages"
+        required: true
+        default: media
+      group:
+        description: "media: the group to list. copy: the source group"
+        required: false
+        default: ""
+      ids:
+        description: "copy: message ids, comma separated"
+        required: false
+        default: ""
+      to:
+        description: "copy: target groups, separated by |"
+        required: false
+        default: ""
+      dry:
+        description: "copy: yes = only check, send nothing"
+        required: true
+        default: "yes"
+
+concurrency:
+  group: telegram-send
+  cancel-in-progress: false
+
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Run
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          TG_SESSION: ${{ secrets.TG_SESSION }}
+          ACTION: ${{ inputs.action }}
+          GROUP: ${{ inputs.group }}
+          IDS: ${{ inputs.ids }}
+          TO: ${{ inputs.to }}
+          DRY: ${{ inputs.dry }}
+        run: |
+          case "$ACTION" in
+            groups) python send.py --list-groups ;;
+            media)  python send.py --list-media "$GROUP" ;;
+            copy)
+              extra=""; if [ "$DRY" = "yes" ]; then extra="--dry"; fi
+              python send.py --copy-from "$GROUP" --ids "$IDS" --to "$TO" $extra ;;
+            *) echo "unknown action $ACTION"; exit 1 ;;
+          esac
