@@ -174,6 +174,20 @@ def list_recordings(days: int = 8) -> None:
               f"-> {slot['name'] if slot else 'SKIP'}")
 
 
+def list_clips() -> None:
+    """Probe Zoom Clips: print what each endpoint returns (status, error or clip titles)."""
+    token = zoom_token()
+    user = urllib.parse.quote(os.environ.get("ZOOM_USER") or "me")
+    for path in ("/clips", f"/clips?user_id={user}", f"/users/{user}/clips"):
+        r = requests.get(ZOOM_API + path, headers={"Authorization": f"Bearer {token}"}, timeout=30)
+        body = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+        clips = body.get("clips") or body.get("data") or []
+        print(f"{path} -> {r.status_code} {body.get('message', '')[:300]}")
+        for c in clips[:10]:
+            print("   ", {k: c.get(k) for k in ("title", "clip_id", "id", "created_date", "status", "file_size", "duration")},
+                  "download:", bool(c.get("download_url")))
+
+
 def wait_for_recording(meeting: str, ended_within_hours: float, sent: set[str],
                        max_wait_min: float, poll_sec: int, topic: str = ""):
     deadline = time.monotonic() + max_wait_min * 60
@@ -496,6 +510,7 @@ def main() -> None:
     ap.add_argument("--topic", default="", help="words that must be in the Zoom meeting title")
     ap.add_argument("--list-groups", action="store_true")
     ap.add_argument("--list-recordings", action="store_true")
+    ap.add_argument("--list-clips", action="store_true")
     ap.add_argument("--auto", action="store_true", help="send whatever fits schedule.json, then exit")
     ap.add_argument("--lookback-hours", type=float, default=36)
     ap.add_argument("--ended-within-hours", type=float, default=1.5,
@@ -507,6 +522,9 @@ def main() -> None:
 
     if a.list_groups:
         asyncio.run(list_groups())
+        return
+    if a.list_clips:
+        list_clips()
         return
     if a.list_recordings:
         list_recordings()

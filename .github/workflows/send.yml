@@ -50,6 +50,8 @@ jobs:
         run: |
           if [ "$GROUP" = "list" ]; then
             python send.py --list-groups
+          elif [ "$GROUP" = "clips" ]; then
+            python send.py --list-clips
           elif [ "$GROUP" = "recordings" ]; then
             python send.py --list-recordings
           else
