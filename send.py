@@ -508,13 +508,14 @@ async def auto(lookback_hours: float) -> None:
 def find_clip(token: str, title: str) -> dict:
     """The newest finished Zoom Clip whose title contains every word of `title`, with its details."""
     h = {"Authorization": f"Bearer {token}"}
-    r = requests.get(f"{ZOOM_API}/clips", headers=h, params={"page_size": 50}, timeout=30)
+    r = requests.get(f"{ZOOM_API}/clips", headers=h, timeout=30)
     r.raise_for_status()
     words = norm_title(title).split()
     clips = [c for c in r.json().get("clips") or []
              if all(w in norm_title(c.get("title") or "") for w in words) and c.get("status") == "RECORD_SUCCESS"]
     if not clips:
-        raise SystemExit(f"No finished Zoom Clip has '{title}' in its title")
+        seen = "; ".join(f"'{c.get('title')}' {c.get('status')}" for c in r.json().get("clips") or [])
+        raise SystemExit(f"No finished Zoom Clip has '{title}' in its title. Clips seen: {seen or 'none'}")
     clip = max(clips, key=lambda c: c.get("created_date") or "")
     d = requests.get(f"{ZOOM_API}/clips/{clip['clip_id']}", headers=h, timeout=30)
     d.raise_for_status()
