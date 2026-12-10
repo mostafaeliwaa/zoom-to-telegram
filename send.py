@@ -503,6 +503,106 @@ async def auto(lookback_hours: float) -> None:
         await client.disconnect()
 
 
+# ------------------------------------------------------------ Broadcast ----
+
+def find_clip(token: str, title: str) -> dict:
+    """The newest finished Zoom Clip whose title contains every word of `title`, with its details."""
+    h = {"Authorization": f"Bearer {token}"}
+    r = requests.get(f"{ZOOM_API}/clips", headers=h, params={"page_size": 50}, timeout=30)
+    r.raise_for_status()
+    words = norm_title(title).split()
+    clips = [c for c in r.json().get("clips") or []
+             if all(w in norm_title(c.get("title") or "") for w in words) and c.get("status") == "RECORD_SUCCESS"]
+    if not clips:
+        raise SystemExit(f"No finished Zoom Clip has '{title}' in its title")
+    clip = max(clips, key=lambda c: c.get("created_date") or "")
+    d = requests.get(f"{ZOOM_API}/clips/{clip['clip_id']}", headers=h, timeout=30)
+    d.raise_for_status()
+    return {**clip, **d.json()}
+
+
+def clip_download_url(clip: dict) -> str | None:
+    for k in ("download_url", "file_download_url"):
+        if clip.get(k):
+            return clip[k]
+    for f in clip.get("files") or clip.get("clip_files") or []:
+        if isinstance(f, dict) and f.get("download_url"):
+            return f["download_url"]
+    return None
+
+
+def fetch_file(url: str, token: str, dest: str) -> int:
+    """Download with the token in the header, or as a query parameter if Zoom refuses that."""
+    for attempt in ("header", "param"):
+        kw = {"headers": {"Authorization": f"Bearer {token}"}} if attempt == "header" else              {"params": {"access_token": token}}
+        with requests.get(url, stream=True, timeout=120, allow_redirects=True, **kw) as r:
+            if r.status_code in (401, 403) and attempt == "header":
+                continue
+            r.raise_for_status()
+            got = 0
+            with open(dest, "wb") as fh:
+                for chunk in r.iter_content(chunk_size=4 * 1024 * 1024):
+                    fh.write(chunk)
+                    got += len(chunk)
+            return got
+    raise SystemExit("Zoom refused the clip download")
+
+
+async def broadcast(clip_title: str, files_dir: str, slots_topic: str, dry: bool) -> None:
+    """Send a Zoom Clip plus every file in files_dir to each group of the timetable slots
+    whose topic is `slots_topic` (each group once). The upload happens once; the other
+    groups get the same Telegram file."""
+    cfg = load_schedule()
+    group_ids = []
+    for s in cfg["slots"]:
+        if s["topic"] == slots_topic and s["group_id"] not in group_ids:
+            group_ids.append(s["group_id"])
+    files = sorted(os.path.join(files_dir, f) for f in os.listdir(files_dir)) if files_dir else []
+
+    token = zoom_token()
+    clip = find_clip(token, clip_title)
+    url = clip_download_url(clip)
+    log(f"Clip: '{clip.get('title')}' {(clip.get('file_size') or 0) / 1e6:.0f} MB, "
+        f"{(clip.get('duration') or 0) // 60} min, download url: {'yes' if url else 'NO'}")
+    if not url:
+        log("Clip fields: " + ", ".join(sorted(clip.keys())))
+        raise SystemExit("Zoom gave no download link for the clip")
+    log("Files: " + (", ".join(os.path.basename(f) for f in files) or "none"))
+
+    client = await connect()
+    try:
+        by_id = {d.id: d for d in await client.get_dialogs()}
+        missing = [g for g in group_ids if g not in by_id]
+        if missing:
+            raise SystemExit(f"Groups not found: {missing}")
+        targets = [by_id[g] for g in group_ids]
+        for t in targets:
+            log(f"Group: {t.name}")
+        if dry:
+            log("Dry run: nothing sent")
+            return
+
+        with tempfile.TemporaryDirectory() as tmp:
+            video = os.path.join(tmp, "clip.mp4")
+            got = await asyncio.to_thread(fetch_file, url, token, video)
+            log(f"Downloaded clip ({got / 1e6:.0f} MB)")
+            media = []
+            for path in [video] + files:
+                log(f"Uploading {os.path.basename(path)} to {targets[0].name}")
+                m = await client.send_file(targets[0], path, supports_streaming=path == video,
+                                           force_document=path != video)
+                media.append(m.media)
+        for t in targets[1:]:
+            for m in media:
+                await client.send_file(t, m)
+            log(f"Sent to {t.name}")
+        names = "\n".join(f"• {t.name}" for t in targets)
+        await client.send_message("me", f"✅ الكليب والملزمة اتبعتوا على {len(targets)} جروبات:\n{names}")
+        log("Done")
+    finally:
+        await client.disconnect()
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--meeting", default="latest", help="Zoom meeting ID, or 'latest'")
@@ -511,6 +611,10 @@ def main() -> None:
     ap.add_argument("--list-groups", action="store_true")
     ap.add_argument("--list-recordings", action="store_true")
     ap.add_argument("--list-clips", action="store_true")
+    ap.add_argument("--broadcast-clip", help="title words of a Zoom Clip to send to several groups")
+    ap.add_argument("--files", default="", help="folder of files to send after the clip")
+    ap.add_argument("--slots-topic", default="bacc", help="send to the groups of the slots with this topic")
+    ap.add_argument("--dry", action="store_true")
     ap.add_argument("--auto", action="store_true", help="send whatever fits schedule.json, then exit")
     ap.add_argument("--lookback-hours", type=float, default=36)
     ap.add_argument("--ended-within-hours", type=float, default=1.5,
@@ -522,6 +626,9 @@ def main() -> None:
 
     if a.list_groups:
         asyncio.run(list_groups())
+        return
+    if a.broadcast_clip:
+        asyncio.run(broadcast(a.broadcast_clip, a.files, a.slots_topic, a.dry))
         return
     if a.list_clips:
         list_clips()
