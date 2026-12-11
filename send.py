@@ -391,6 +391,11 @@ def cairo(dt: datetime) -> datetime:
         return dt.astimezone(timezone(timedelta(hours=2)))
 
 
+# A topic word also matches these spellings, so an Arabic Zoom title such as
+# "اولى بكالوريا لغات ..." fits a slot whose topic is "bacc".
+TOPIC_ALIASES = {"bacc": ("bacc", "بكالوري")}
+
+
 def match_slot(rec: dict, slots: list[dict], tolerance_min: float, min_minutes: float = 20,
                exclude: tuple = ()):
     """The one timetable slot this recording belongs to: same Cairo weekday, start time
@@ -410,7 +415,7 @@ def match_slot(rec: dict, slots: list[dict], tolerance_min: float, min_minutes: 
         planned = start.replace(hour=h, minute=m, second=0, microsecond=0)
         if abs((start - planned).total_seconds()) > tolerance_min * 60:
             continue
-        if not all(w in title for w in norm_title(s["topic"]).split()):
+        if not all(any(a in title for a in TOPIC_ALIASES.get(w, (w,))) for w in norm_title(s["topic"]).split()):
             continue
         hits.append(s)
     return hits[0] if len(hits) == 1 else None
