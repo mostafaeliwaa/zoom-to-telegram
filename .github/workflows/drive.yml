@@ -1,0 +1,41 @@
+name: Upload a Zoom Clip to Google Drive
+
+on:
+  workflow_dispatch:
+    inputs:
+      clip_id:
+        description: "Zoom Clip id (send.yml with group=clips lists them)"
+        required: true
+      name:
+        description: "File name in the Drive folder, e.g. Session 7"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: drive-upload
+  cancel-in-progress: false
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install requests
+      - name: Download from Zoom
+        env:
+          ZOOM_ACCOUNT_ID: ${{ secrets.ZOOM_ACCOUNT_ID }}
+          ZOOM_CLIENT_ID: ${{ secrets.ZOOM_CLIENT_ID }}
+          ZOOM_CLIENT_SECRET: ${{ secrets.ZOOM_CLIENT_SECRET }}
+          CLIP_ID: ${{ inputs.clip_id }}
+        run: |
+          python send.py "--fetch-clip=$CLIP_ID" --out clip.mp4
+          test -s clip.mp4 || { echo "Zoom has not finished this clip yet, nothing uploaded"; exit 1; }
+      - name: Upload to Drive
+        env:
+          DRIVE_URL: ${{ secrets.DRIVE_URL }}
+          DRIVE_KEY: ${{ secrets.DRIVE_KEY }}
+          NAME: ${{ inputs.name }}
+        run: python drive_upload.py clip.mp4 "$NAME"

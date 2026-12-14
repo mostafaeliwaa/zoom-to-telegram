@@ -52,7 +52,10 @@ def zoom_token() -> str:
     )
     if r.status_code != 200:
         raise SystemExit(f"Zoom login failed ({r.status_code}): {r.text[:300]}")
-    return r.json()["access_token"]
+    token = r.json()["access_token"]
+    if os.environ.get("GITHUB_ACTIONS"):
+        print(f"::add-mask::{token}", flush=True)  # keep it out of error messages in the log
+    return token
 
 
 def parse_time(s: str) -> datetime:
