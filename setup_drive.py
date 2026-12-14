@@ -62,6 +62,8 @@ def setup() -> None:
     print("""
 1. Use the Google account that owns the Drive folder.
 2. In the editor: Ctrl+A, then Ctrl+V, then Ctrl+S.
+   Then Project Settings > tick "Show appsscript.json", open that file in the editor and
+   replace all of it with drive/appsscript.json from this folder (write permission + Drive API). Save.
 3. Deploy > New deployment > gear icon > Web app.
    Execute as: Me.   Who has access: Anyone.   Then Deploy.
 4. Authorize access, and approve it for your own script.
