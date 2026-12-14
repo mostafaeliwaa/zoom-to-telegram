@@ -567,21 +567,57 @@ def fetch_file(url: str, token: str, dest: str) -> int:
 
 
 def fetch_clip(clip_id: str, dest: str) -> None:
-    """Save one finished Zoom Clip to dest. Prints NOT READY and saves nothing while Zoom processes it."""
+    """Save one Zoom Clip to dest. Zoom may offer the download before it reports the clip as
+    finished, so the MP4 itself decides: it must be whole and as long as the clip."""
     token = zoom_token()
-    r = requests.get(f"{ZOOM_API}/clips/{urllib.parse.quote(clip_id, safe='')}",
-                     headers={"Authorization": f"Bearer {token}"}, timeout=30)
+    base = f"{ZOOM_API}/clips/{urllib.parse.quote(clip_id, safe='')}"
+    r = requests.get(base, headers={"Authorization": f"Bearer {token}"}, timeout=30)
     r.raise_for_status()
     clip = r.json()
-    size = clip.get("file_size") or 0
-    if clip.get("status") != "RECORD_SUCCESS" or not size:
-        log(f"NOT READY: '{clip.get('title')}' {clip.get('status')}")
+    size, want = clip.get("file_size") or 0, clip.get("duration") or 0
+    log(f"'{clip.get('title')}' status {clip.get('status')}, {want} s, {size} bytes")
+    try:
+        got = fetch_file(f"{base}/download", token, dest)
+    except requests.HTTPError as e:
+        log(f"NOT READY: download answered {e.response.status_code}")
         return
-    got = fetch_file(f"{ZOOM_API}/clips/{urllib.parse.quote(clip_id, safe='')}/download", token, dest)
-    if got != size:
+    secs = mp4_seconds(dest)
+    if secs is None or (want and abs(secs - want) > 15) or (size and got != size):
+        with open(dest, "rb") as fh:
+            head = fh.read(12)
         os.remove(dest)
-        raise SystemExit(f"Download incomplete: {got} of {size} bytes")
-    log(f"SAVED: '{clip.get('title')}' {got} bytes, {(clip.get('duration') or 0) // 60} min")
+        log(f"NOT READY: got {got} bytes, video length {secs}, starts with {head!r}")
+        return
+    log(f"SAVED: {got} bytes, {secs:.0f} s")
+
+
+def mp4_seconds(path: str) -> float | None:
+    """Length of an MP4 from its moov/mvhd box; None when the file is not a whole MP4."""
+    import struct
+
+    total, pos, secs = os.path.getsize(path), 0, None
+    with open(path, "rb") as fh:
+        while pos + 8 <= total:
+            fh.seek(pos)
+            size, kind = struct.unpack(">I4s", fh.read(8))
+            head = 8
+            if size == 1:
+                size, head = struct.unpack(">Q", fh.read(8))[0], 16
+            elif size == 0:
+                size = total - pos
+            if size < head or pos + size > total:
+                return None  # cut off, or not an MP4
+            if kind == b"moov":
+                body = fh.read(size - head)
+                i = body.find(b"mvhd")
+                if i >= 0:
+                    if body[i + 4] == 1:
+                        scale, dur = struct.unpack(">IQ", body[i + 24:i + 36])
+                    else:
+                        scale, dur = struct.unpack(">II", body[i + 16:i + 24])
+                    secs = dur / scale if scale else None
+            pos += size
+    return secs
 
 
 async def broadcast(clip_title: str, files_dir: str, slots_topic: str, dry: bool) -> None:
