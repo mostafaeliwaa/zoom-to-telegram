@@ -566,6 +566,24 @@ def fetch_file(url: str, token: str, dest: str) -> int:
     raise SystemExit("Zoom refused the clip download")
 
 
+def fetch_clip(clip_id: str, dest: str) -> None:
+    """Save one finished Zoom Clip to dest. Prints NOT READY and saves nothing while Zoom processes it."""
+    token = zoom_token()
+    r = requests.get(f"{ZOOM_API}/clips/{urllib.parse.quote(clip_id, safe='')}",
+                     headers={"Authorization": f"Bearer {token}"}, timeout=30)
+    r.raise_for_status()
+    clip = r.json()
+    size = clip.get("file_size") or 0
+    if clip.get("status") != "RECORD_SUCCESS" or not size:
+        log(f"NOT READY: '{clip.get('title')}' {clip.get('status')}")
+        return
+    got = fetch_file(f"{ZOOM_API}/clips/{urllib.parse.quote(clip_id, safe='')}/download", token, dest)
+    if got != size:
+        os.remove(dest)
+        raise SystemExit(f"Download incomplete: {got} of {size} bytes")
+    log(f"SAVED: '{clip.get('title')}' {got} bytes, {(clip.get('duration') or 0) // 60} min")
+
+
 async def broadcast(clip_title: str, files_dir: str, slots_topic: str, dry: bool) -> None:
     """Send a Zoom Clip plus every file in files_dir to each group of the timetable slots
     whose topic is `slots_topic` (each group once). The upload happens once; the other
@@ -696,6 +714,8 @@ def main() -> None:
     ap.add_argument("--list-groups", action="store_true")
     ap.add_argument("--list-recordings", action="store_true")
     ap.add_argument("--list-clips", action="store_true")
+    ap.add_argument("--fetch-clip", help="id of a Zoom Clip to download")
+    ap.add_argument("--out", default="clip.mp4")
     ap.add_argument("--broadcast-clip", help="title words of a Zoom Clip to send to several groups")
     ap.add_argument("--files", default="", help="folder of files to send after the clip")
     ap.add_argument("--slots-topic", default="bacc", help="send to the groups of the slots with this topic")
@@ -727,6 +747,9 @@ def main() -> None:
         return
     if a.broadcast_clip:
         asyncio.run(broadcast(a.broadcast_clip, a.files, a.slots_topic, a.dry))
+        return
+    if a.fetch_clip:
+        fetch_clip(a.fetch_clip, a.out)
         return
     if a.list_clips:
         list_clips()
