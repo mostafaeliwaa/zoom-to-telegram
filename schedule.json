@@ -5,8 +5,10 @@
     {"day": "sat", "time": "21:30", "topic": "Basic Coding", "group_id": -1005894791097, "name": "Remotely Basic Coding – Batch Nov 2026"},
     {"day": "sun", "time": "19:30", "topic": "bacc",         "group_id": -1003926621686, "name": "أولى بكالوريا عربى (جروب الاحد الساعه 7 ونص)"},
     {"day": "sun", "time": "21:30", "topic": "Basic Coding", "group_id": -1005894791097, "name": "Remotely Basic Coding – Batch Nov 2026"},
-    {"day": "tue", "time": "19:30", "topic": "bacc",         "group_id": -1004364874115, "name": "اولى بكالوريا لغات (جروب الثلاثاء الساعه 7ونص)"},
-    {"day": "tue", "time": "21:30", "topic": "bacc",         "group_id": -1004461754320, "name": "جروب سنه اولى عربي يوم الثلاثاء الساعه (٩ونص م )"},
+    {"day": "tue", "time": "19:30", "topic": "bacc",         "group_id": -1004364874115, "name": "اولى بكالوريا لغات (جروب الثلاثاء الساعه 7ونص)",
+     "attach": [{"date": "2026-12-15", "file": "Review_Session_2_EN.pdf"}]},
+    {"day": "tue", "time": "21:30", "topic": "bacc",         "group_id": -1004461754320, "name": "جروب سنه اولى عربي يوم الثلاثاء الساعه (٩ونص م )",
+     "attach": [{"date": "2026-12-15", "file": "Review_Session_2_AR.pdf"}]},
     {"day": "wed", "time": "21:30", "topic": "bacc",         "group_id": -1003832464998, "name": "اوله لغات جروب الاربعاء الساعه ٩ونص مساءا"},
     {"day": "fri", "time": "09:45", "topic": "bacc",         "group_id": -1004461541951, "name": "اولى بكالوريا لغات (جروب الجمعه الساعه ١٠ )",
      "also_group_ids": [-1005825499481], "also_names": ["مراجعه ماده البرمجه سنه اوله لغات"]}

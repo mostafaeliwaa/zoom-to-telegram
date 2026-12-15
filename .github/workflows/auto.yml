@@ -5,6 +5,9 @@ name: Auto-send recordings by timetable
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: telegram-send
   cancel-in-progress: false
@@ -30,6 +33,7 @@ jobs:
           TG_API_ID: ${{ secrets.TG_API_ID }}
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
           TG_SESSION: ${{ secrets.TG_SESSION }}
+          GH_TOKEN: ${{ github.token }}
         run: python send.py --auto
       # The PC trigger looks for this step: when it ran, every session due so far is sent.
       - name: all-sent

@@ -16,6 +16,7 @@ import asyncio
 import os
 import re
 import sys
+import subprocess
 import tempfile
 import time
 import urllib.parse
@@ -346,9 +347,10 @@ async def send(meeting: str, group: str, ended_within_hours: float, max_wait_min
         await client.disconnect()
 
 
-async def deliver(client, target, rec: dict, parts: list[dict], token: str, also: tuple = ()) -> None:
+async def deliver(client, target, rec: dict, parts: list[dict], token: str, also: tuple = (),
+                  attach: tuple = ()) -> None:
     """Download the parts, upload them to the group (and the same files to the `also` groups),
-    and note the recording as sent."""
+    then the `attach` files (booklets) after it, and note the recording as sent."""
     sent_media = []
     with tempfile.TemporaryDirectory() as tmp:
         for i, part in enumerate(parts, 1):
@@ -372,10 +374,17 @@ async def deliver(client, target, rec: dict, parts: list[dict], token: str, also
         for media in sent_media:
             await client.send_file(g, media)
         log(f"Also sent to {g.name}")
+    for path in attach:
+        m = await client.send_file(target, path, force_document=True)
+        for g in also:
+            await client.send_file(g, m.media)
+        log(f"Attached {os.path.basename(path)}")
 
     extra = f" ({len(parts)} أجزاء)" if len(parts) > 1 else ""
     if also:
         extra += " و" + " و".join(g.name for g in also)
+    if attach:
+        extra += " مع " + "، ".join(os.path.basename(p) for p in attach)
     await client.send_message(
         "me", f"✅ ريكورد زووم اتبعت على جروب {target.name}{extra}\n\n{SENT_TAG} {rec.get('uuid')}")
 
@@ -504,7 +513,8 @@ async def auto(lookback_hours: float) -> None:
                 if target is None:
                     raise RuntimeError(f"group not found: {slot['name']}")
                 also = tuple(by_id[g] for g in slot.get("also_group_ids", []) if g in by_id)
-                await deliver(client, target, r, pick_mp4s(r), token, also)
+                attach = fetch_attachments(slot, r)  # before the video, so a missing file sends nothing
+                await deliver(client, target, r, pick_mp4s(r), token, also, attach)
                 sent.add(r.get("uuid"))
             except Exception as e:  # keep going with the other recordings; the next run retries
                 errors += 1
@@ -519,6 +529,20 @@ async def auto(lookback_hours: float) -> None:
         log("Done")
     finally:
         await client.disconnect()
+
+
+def fetch_attachments(slot: dict, rec: dict) -> tuple:
+    """Files to send after this recording: the slot's "attach" entries dated the recording's
+    Cairo date, downloaded from the repo's "attachments" release."""
+    day = f"{cairo(parse_time(rec['start_time'])):%Y-%m-%d}"
+    names = [a["file"] for a in slot.get("attach", []) if a.get("date") == day]
+    if not names:
+        return ()
+    folder = tempfile.mkdtemp()
+    for name in names:
+        subprocess.run(["gh", "release", "download", "attachments", "-p", name, "-D", folder,
+                        "-R", os.environ["GITHUB_REPOSITORY"]], check=True)
+    return tuple(os.path.join(folder, n) for n in names)
 
 
 # ------------------------------------------------------------ Broadcast ----
