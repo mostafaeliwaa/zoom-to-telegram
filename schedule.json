@@ -9,8 +9,10 @@
      "attach": [{"date": "2026-12-15", "file": "Review_Session_2_EN.pdf"}]},
     {"day": "tue", "time": "21:30", "topic": "bacc",         "group_id": -1004461754320, "name": "جروب سنه اولى عربي يوم الثلاثاء الساعه (٩ونص م )",
      "attach": [{"date": "2026-12-15", "file": "Review_Session_2_AR.pdf"}]},
-    {"day": "wed", "time": "21:30", "topic": "bacc",         "group_id": -1003832464998, "name": "اوله لغات جروب الاربعاء الساعه ٩ونص مساءا"},
+    {"day": "wed", "time": "21:30", "topic": "bacc",         "group_id": -1003832464998, "name": "اوله لغات جروب الاربعاء الساعه ٩ونص مساءا",
+     "attach": [{"date": "2026-12-16", "file": "Review_Session_2_EN.pdf"}]},
     {"day": "fri", "time": "09:45", "topic": "bacc",         "group_id": -1004461541951, "name": "اولى بكالوريا لغات (جروب الجمعه الساعه ١٠ )",
-     "also_group_ids": [-1005825499481], "also_names": ["مراجعه ماده البرمجه سنه اوله لغات"]}
+     "also_group_ids": [-1005825499481], "also_names": ["مراجعه ماده البرمجه سنه اوله لغات"],
+     "attach": [{"date": "2026-12-18", "file": "Review_Session_2_EN.pdf"}]}
   ]
 }
