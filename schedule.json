@@ -3,7 +3,7 @@
   "exclude": ["grade_2", "grade 2"],
   "slots": [
     {"day": "sat", "time": "21:30", "topic": "Basic Coding", "group_id": -1005894791097, "name": "Remotely Basic Coding – Batch Nov 2026",
-     "attach": [{"date": "2026-12-19", "file": "Session_06_CSS_Page_Styling.pdf"}]},
+     "attach": [{"date": "2026-12-19", "file": "Session_06_CSS_Page_Styling.pdf"}, {"date": "2026-12-19", "file": "09-MyProfile-final.zip"}]},
     {"day": "sun", "time": "19:30", "topic": "bacc",         "group_id": -1003926621686, "name": "أولى بكالوريا عربى (جروب الاحد الساعه 7 ونص)",
      "attach": [{"date": "2026-12-20", "file": "Review_Session_3_AR.pdf"}]},
     {"day": "sun", "time": "21:30", "topic": "Basic Coding", "group_id": -1005894791097, "name": "Remotely Basic Coding – Batch Nov 2026",
