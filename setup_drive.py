@@ -12,12 +12,13 @@ import secrets
 import shutil
 import subprocess
 import sys
+import os
 import time
 import urllib.request
 import webbrowser
 from pathlib import Path
 
-FOLDER_ID = "1mzYUU5nu4Pn74ndDtW6VNY1ypguCTOD7"  # Data Science Sessions
+FOLDER_ID = os.environ.get("DRIVE_FOLDER_ID", "")  # the Drive folder to upload into
 REPO = "mostafaeliwaa/zoom-to-telegram"
 URL = re.compile(r"https://script\.google\.com/macros/s/[\w-]+/exec")
 
