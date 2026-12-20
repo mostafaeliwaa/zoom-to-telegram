@@ -60,6 +60,7 @@ jobs:
           TG_API_ID: ${{ secrets.TG_API_ID }}
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
           TG_SESSION: ${{ secrets.TG_SESSION }}
+          ATTACH_KEY: ${{ secrets.ATTACH_KEY }}
           CLIP: ${{ inputs.clip_title }}
           TOPIC: ${{ inputs.slots_topic }}
           DRY: ${{ inputs.dry }}

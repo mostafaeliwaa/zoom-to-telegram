@@ -42,6 +42,22 @@ def log(msg: str) -> None:
     print(f"[{datetime.now(timezone.utc):%H:%M:%S}] {msg}", flush=True)
 
 
+def hide(*values) -> None:
+    """In GitHub Actions, mask group names, ids and titles: the run logs of a public repo are public."""
+    if not os.environ.get("GITHUB_ACTIONS"):
+        return
+    for v in values:
+        v = str(v or "").strip()
+        if len(v) >= 3:
+            print(f"::add-mask::{v}", flush=True)
+
+
+async def dialogs(client) -> list:
+    ds = await client.get_dialogs()
+    hide(*(d.name for d in ds), *(d.id for d in ds))
+    return ds
+
+
 # ---------------------------------------------------------------- Zoom ----
 
 def zoom_token() -> str:
@@ -89,12 +105,15 @@ def fetch_recordings(token: str, meeting: str) -> list[dict]:
             timeout=30,
         )
         r.raise_for_status()
-        return r.json().get("meetings") or []
-    r = requests.get(f"{ZOOM_API}/meetings/{meeting}/recordings", headers=headers, timeout=30)
-    if r.status_code == 404:
-        return []
-    r.raise_for_status()
-    return [r.json()]
+        recs = r.json().get("meetings") or []
+    else:
+        r = requests.get(f"{ZOOM_API}/meetings/{meeting}/recordings", headers=headers, timeout=30)
+        if r.status_code == 404:
+            return []
+        r.raise_for_status()
+        recs = [r.json()]
+    hide(*(m.get("topic") for m in recs))
+    return recs
 
 
 def recording_end(rec: dict) -> datetime:
@@ -153,8 +172,19 @@ def is_ready(parts: list[dict]) -> bool:
 def load_schedule() -> dict:
     import json
 
-    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "schedule.json"), encoding="utf-8") as fh:
-        return json.load(fh)
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "schedule.json")
+    if os.path.exists(path):  # the plain file exists only on the PC that edits it
+        with open(path, encoding="utf-8") as fh:
+            cfg = json.load(fh)
+    else:  # the repo keeps it encrypted, so group names stay private while the repo is public
+        out = subprocess.run(["openssl", "enc", "-d", "-aes-256-cbc", "-pbkdf2", "-md", "sha256",
+                              "-in", path + ".enc", "-pass", "env:ATTACH_KEY"],
+                             check=True, capture_output=True).stdout
+        cfg = json.loads(out.decode("utf-8"))
+    for sl in cfg.get("slots", []):
+        hide(sl.get("name"), sl.get("topic"), sl.get("group_id"),
+             *sl.get("also_names", []), *sl.get("also_group_ids", []))
+    return cfg
 
 
 def list_recordings(days: int = 8) -> None:
@@ -170,6 +200,7 @@ def list_recordings(days: int = 8) -> None:
     )
     r.raise_for_status()
     for m in sorted(r.json().get("meetings") or [], key=lambda m: m["start_time"]):
+        hide(m.get("topic"))
         parts = pick_mp4s(m)
         state = "ready" if is_ready(parts) else "processing"
         slot = match_slot(m, cfg["slots"], cfg.get("tolerance_minutes", 60), exclude=cfg.get("exclude", ()))
@@ -188,6 +219,7 @@ def list_clips() -> None:
         clips = body.get("clips") or body.get("data") or []
         print(f"{path} -> {r.status_code} {body.get('message', '')[:300]}")
         for c in clips[:10]:
+            hide(c.get("title"))
             print("   ", {k: c.get(k) for k in ("title", "clip_id", "id", "created_date", "status", "file_size", "duration")},
                   "download:", bool(c.get("download_url")))
 
@@ -297,6 +329,7 @@ async def list_groups() -> None:
     client = await connect()
     try:
         async for d in client.iter_dialogs():
+            hide(d.name, d.id)
             if d.is_group or d.is_channel:
                 e = d.entity
                 kind = "channel" if getattr(e, "broadcast", False) else "group"
@@ -316,7 +349,7 @@ async def send(meeting: str, group: str, ended_within_hours: float, max_wait_min
     # connection is never held open while waiting for Zoom.
     client = await connect()
     try:
-        target, err = match_group(await client.get_dialogs(), group)
+        target, err = match_group(await dialogs(client), group)
         if err:
             await client.send_message("me", f"❌ ريكورد زووم ما اتبعتش: {err}")
             raise SystemExit(err)
@@ -338,7 +371,7 @@ async def send(meeting: str, group: str, ended_within_hours: float, max_wait_min
         if failure is not None:
             await client.send_message("me", f"❌ ريكورد زووم ما اتبعتش لجروب {target_name}: {failure}")
             raise failure
-        target = next((d for d in await client.get_dialogs() if d.id == target_id), None)
+        target = next((d for d in await dialogs(client) if d.id == target_id), None)
         if target is None:
             raise SystemExit(f"group not found any more: {target_name}")
         await deliver(client, target, rec, parts, token)
@@ -504,7 +537,7 @@ async def auto(lookback_hours: float) -> None:
             report_pending(count_pending(slots, matched, sent, now))
             return
         failed = await tagged(client, FAIL_TAG)
-        by_id = {d.id: d for d in await client.get_dialogs()}
+        by_id = {d.id: d for d in await dialogs(client)}
         errors = 0
         for r, slot in todo:
             log(f"Sending '{r.get('topic')}' -> {slot['name']}")
@@ -564,6 +597,7 @@ def find_clip(token: str, title: str) -> dict:
         seen = "; ".join(f"'{c.get('title')}' {c.get('status')}" for c in (r.json().get("clips") or r.json().get("data") or []))
         raise SystemExit(f"No finished Zoom Clip has '{title}' in its title. Clips seen: {seen or 'none'}")
     clip = max(clips, key=lambda c: c.get("created_date") or "")
+    hide(clip.get("title"))
     d = requests.get(f"{ZOOM_API}/clips/{clip['clip_id']}", headers=h, timeout=30)
     d.raise_for_status()
     return {**clip, **d.json()}
@@ -606,6 +640,7 @@ def fetch_clip(clip_id: str, dest: str) -> None:
     r = requests.get(base, headers={"Authorization": f"Bearer {token}"}, timeout=30)
     r.raise_for_status()
     clip = r.json()
+    hide(clip.get("title"))
     size, want = clip.get("file_size") or 0, clip.get("duration") or 0
     log(f"'{clip.get('title')}' status {clip.get('status')}, {want} s, {size} bytes")
     try:
@@ -675,7 +710,7 @@ async def broadcast(clip_title: str, files_dir: str, slots_topic: str, dry: bool
 
     client = await connect()
     try:
-        by_id = {d.id: d for d in await client.get_dialogs()}
+        by_id = {d.id: d for d in await dialogs(client)}
         missing = [g for g in group_ids if g not in by_id]
         if missing:
             raise SystemExit(f"Groups not found: {missing}")
@@ -725,7 +760,7 @@ def describe(m) -> str:
 async def list_media(group: str, limit: int) -> None:
     client = await connect()
     try:
-        target, err = match_group(await client.get_dialogs(), group)
+        target, err = match_group(await dialogs(client), group)
         if err:
             raise SystemExit(err)
         print(f"== {target.name}")
@@ -741,7 +776,7 @@ async def copy_media(source: str, ids: list[int], targets: list[str], dry: bool)
     as new messages (no 'forwarded from'), without downloading them again."""
     client = await connect()
     try:
-        dialogs = await client.get_dialogs()
+        dialogs = await dialogs(client)
         src, err = match_group(dialogs, source)
         if err:
             raise SystemExit(f"source: {err}")
