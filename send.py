@@ -539,9 +539,14 @@ def fetch_attachments(slot: dict, rec: dict) -> tuple:
     if not names:
         return ()
     folder = tempfile.mkdtemp()
-    for name in names:
-        subprocess.run(["gh", "release", "download", "attachments", "-p", name, "-D", folder,
+    for name in names:  # stored encrypted as <name>.enc, so they stay private if the repo is public
+        subprocess.run(["gh", "release", "download", "attachments", "-p", name + ".enc", "-D", folder,
                         "-R", os.environ["GITHUB_REPOSITORY"]], check=True)
+        enc = os.path.join(folder, name + ".enc")
+        subprocess.run(["openssl", "enc", "-d", "-aes-256-cbc", "-pbkdf2", "-md", "sha256",
+                        "-in", enc, "-out", os.path.join(folder, name), "-pass", "env:ATTACH_KEY"],
+                       check=True)
+        os.remove(enc)
     return tuple(os.path.join(folder, n) for n in names)
 
 

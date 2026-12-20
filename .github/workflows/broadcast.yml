@@ -41,9 +41,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.release_tag }}
+          ATTACH_KEY: ${{ secrets.ATTACH_KEY }}
         run: |
           mkdir -p files
           if [ -n "$TAG" ]; then gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D files; fi
+          for f in files/*.enc; do
+            [ -e "$f" ] || continue
+            openssl enc -d -aes-256-cbc -pbkdf2 -md sha256 -in "$f" -out "${f%.enc}" -pass env:ATTACH_KEY
+            rm "$f"
+          done
           ls -la files
       - name: Send
         env:
